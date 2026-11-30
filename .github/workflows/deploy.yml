@@ -1,0 +1,175 @@
+name: Deploy to cPanel Production
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: '30 3 * * *'   # daily 09:00 IST: check prod for hand edits
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Deploy even if files were edited directly on the server (they will be overwritten)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: production-deployment
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    name: PHP syntax check
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          coverage: none
+
+      - name: Lint changed PHP files
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE" 2>/dev/null; then
+            FILES=$(git ls-files '*.php' | grep -vE '(^|/)(vendor|third_party)/' || true)
+          else
+            FILES=$(git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- '*.php' | grep -vE '(^|/)(vendor|third_party)/' || true)
+          fi
+          if [ -z "$FILES" ]; then echo "No PHP files to lint."; exit 0; fi
+          echo "$FILES" | xargs -n1 -P4 php -l
+
+  deploy:
+    name: Deploy to cPanel via SSH
+    needs: lint
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Deploy Code to Production
+        env:
+          SSH_HOST: ${{ secrets.CPANEL_SSH_HOST }}
+          SSH_PORT: ${{ secrets.CPANEL_SSH_PORT || 22 }}
+          SSH_USER: ${{ secrets.CPANEL_SSH_USER }}
+          SSH_KEY: ${{ secrets.CPANEL_SSH_KEY }}
+          SSH_PASSPHRASE: ${{ secrets.CPANEL_SSH_PASSPHRASE || '' }}
+          REPO_PATH: ${{ secrets.CPANEL_REPO_PATH || '/home2/hognexgeno/repositories/HouseOfGifts' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          # Save private key cleanly without CRLF issues
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+
+          # Strip the passphrase if one was set (supports RSA, ED25519, ECDSA)
+          if [ -n "$SSH_PASSPHRASE" ]; then
+            ssh-keygen -p -P "$SSH_PASSPHRASE" -N "" -f ~/.ssh/id_rsa >/dev/null 2>&1 || true
+          fi
+
+          eval "$(ssh-agent -s)"
+          ssh-add ~/.ssh/id_rsa
+
+          echo "=========================================="
+          echo "🚀 Connecting to cPanel Production via SSH"
+          echo "=========================================="
+          echo "Connecting as: $SSH_USER @ $SSH_HOST on port $SSH_PORT"
+
+          # 1. Stop if live files were hand-edited since the last deploy (unless forced)
+          # 2. Update the cPanel Git clone (~/repositories/...) to the latest main
+          # 3. Run cicd/deploy.sh: rsync into public_html (same as cPanel "Deploy HEAD Commit")
+          ssh \
+              -o PreferredAuthentications=publickey \
+              -T -o StrictHostKeyChecking=no \
+              -o KexAlgorithms=+diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha256 \
+              -o HostKeyAlgorithms=+ssh-ed25519,ssh-rsa,rsa-sha2-512,rsa-sha2-256 \
+              -o PubkeyAcceptedAlgorithms=+ssh-ed25519,ssh-rsa,rsa-sha2-512,rsa-sha2-256 \
+              -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" << EOF
+            set -e
+            echo "📁 Entering cPanel repository clone: $REPO_PATH"
+            cd "$REPO_PATH"
+
+            git config --global --add safe.directory "$REPO_PATH"
+            git config --global core.preloadIndex false
+            git config --global checkout.workers 1
+            git config --global pack.threads 1
+
+            git remote set-url origin https://github.com/$REPO.git
+
+            if [ "$FORCE" != "true" ] && [ -f cicd/deploy.sh ]; then
+              echo "🔍 Checking live site for hand edits since last deploy..."
+              if ! /bin/bash cicd/deploy.sh --check; then
+                echo "❌ Aborted: commit those edits to git first, or re-run with 'force' to overwrite them."
+                exit 1
+              fi
+            fi
+
+            echo "🔄 Fetching latest main from GitHub..."
+            git fetch "https://x-access-token:${GH_TOKEN}@github.com/$REPO.git" +main:refs/remotes/origin/main
+            git checkout -f main 2>/dev/null || git checkout -f -B main origin/main
+            git reset --hard origin/main
+
+            echo "⬇️ Deploying into public_html..."
+            /bin/bash cicd/deploy.sh
+
+            echo "=========================================="
+            echo "✅ Deployment Successful!"
+            echo "📌 Deployed Commit: \$(git log -1 --oneline)"
+            echo "=========================================="
+          EOF
+
+  drift-check:
+    name: Check prod for hand edits
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Compare live files with last deployed commit
+        env:
+          SSH_HOST: ${{ secrets.CPANEL_SSH_HOST }}
+          SSH_PORT: ${{ secrets.CPANEL_SSH_PORT || 22 }}
+          SSH_USER: ${{ secrets.CPANEL_SSH_USER }}
+          SSH_KEY: ${{ secrets.CPANEL_SSH_KEY }}
+          SSH_PASSPHRASE: ${{ secrets.CPANEL_SSH_PASSPHRASE || '' }}
+          REPO_PATH: ${{ secrets.CPANEL_REPO_PATH || '/home2/hognexgeno/repositories/HouseOfGifts' }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          if [ -n "$SSH_PASSPHRASE" ]; then
+            ssh-keygen -p -P "$SSH_PASSPHRASE" -N "" -f ~/.ssh/id_rsa >/dev/null 2>&1 || true
+          fi
+          eval "$(ssh-agent -s)"
+          ssh-add ~/.ssh/id_rsa
+
+          # Fails the run (GitHub emails the team) if anyone edited live files
+          ssh \
+              -o PreferredAuthentications=publickey \
+              -T -o StrictHostKeyChecking=no \
+              -o KexAlgorithms=+diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha256 \
+              -o HostKeyAlgorithms=+ssh-ed25519,ssh-rsa,rsa-sha2-512,rsa-sha2-256 \
+              -o PubkeyAcceptedAlgorithms=+ssh-ed25519,ssh-rsa,rsa-sha2-512,rsa-sha2-256 \
+              -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" << EOF
+            set -e
+            cd "$REPO_PATH"
+            /bin/bash cicd/deploy.sh --check
+          EOF

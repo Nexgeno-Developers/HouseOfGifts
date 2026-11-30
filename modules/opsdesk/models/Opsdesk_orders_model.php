@@ -234,6 +234,17 @@ class Opsdesk_orders_model extends App_Model
                     $is_sub       = 0;
                     $original_id  = null;
 
+                    // Reservations are keyed by SKU. Combo rows can store a
+                    // free-text variant (e.g. "BX 04") of the product's SKU ("BX-04"),
+                    // which would split stock across two inventory rows. Use the
+                    // product's canonical SKU whenever a product is linked.
+                    if ($product_id) {
+                        $canonical = opsdesk_get_product_by_id($product_id);
+                        if (!empty($canonical['sku'])) {
+                            $sku = $canonical['sku'];
+                        }
+                    }
+
                     // Substitution check
                     $sub_id = $substitutions[$item_key_indexed] ?? ($substitutions[$combo_item_id] ?? null);
                     if ($sub_id && is_numeric($sub_id)) {
@@ -397,10 +408,16 @@ class Opsdesk_orders_model extends App_Model
             $sku_totals[$sku] += $req;
         }
 
-        // 2. Query available stock for each distinct SKU
-        $sku_available = [];
+        // 2. Query available stock for each distinct SKU. The product id is
+        //    passed through so availability uses the same warehouse source
+        //    as the product dropdown (see Opsdesk_inventory_model).
+        $sku_product_ids = $this->product_ids_by_sku($order_items);
+        $sku_available   = [];
         foreach (array_keys($sku_totals) as $sku) {
-            $sku_available[$sku] = (float) $this->opsdesk_inventory_model->get_available_for_combo_item($sku, null);
+            $sku_available[$sku] = (float) $this->opsdesk_inventory_model->get_available_for_combo_item(
+                $sku,
+                $sku_product_ids[$sku] ?? null
+            );
         }
 
         // 3. Build component stock evaluation
@@ -445,6 +462,25 @@ class Opsdesk_orders_model extends App_Model
             'components'     => $components,
             'sku_totals'     => $sku_totals,
         ];
+    }
+
+    /**
+     * Map each SKU in a set of order items to its Perfex product item id (first non-empty wins).
+     *
+     * @param array $order_items
+     * @return array<string,int>
+     */
+    private function product_ids_by_sku($order_items)
+    {
+        $map = [];
+        foreach ($order_items as $item) {
+            $sku = $item['sku'];
+            if (!isset($map[$sku]) && !empty($item['product_item_id'])) {
+                $map[$sku] = (int) $item['product_item_id'];
+            }
+        }
+
+        return $map;
     }
 
     /**
@@ -495,6 +531,8 @@ class Opsdesk_orders_model extends App_Model
                 $sku_totals[$sku] += $req;
             }
 
+            $sku_product_ids = $this->product_ids_by_sku($order_items);
+
             foreach ($sku_totals as $sku => $required_qty) {
                 $inv = $this->opsdesk_inventory_model->get_by_sku($sku);
                 if (!$inv) {
@@ -503,7 +541,10 @@ class Opsdesk_orders_model extends App_Model
                     return ['success' => false, 'message' => _l('opsdesk_stock_no_longer_available', $sku)];
                 }
 
-                $net_available = $this->opsdesk_inventory_model->get_available_for_combo_item($sku);
+                $net_available = $this->opsdesk_inventory_model->get_available_for_combo_item(
+                    $sku,
+                    $sku_product_ids[$sku] ?? null
+                );
 
                 if ($net_available < $required_qty && !opsdesk_bypass_stock_check()) {
                     $this->db->trans_rollback();

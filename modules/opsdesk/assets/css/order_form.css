@@ -320,3 +320,16 @@
     border-top: 1px solid #f1f5f9;
 }
 
+
+/* Explains an Available Stock figure: warehouses, minus open-order reservations */
+.opsdesk-stock-breakdown {
+    margin-top: 2px;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.4;
+    color: #6b7280;
+    white-space: nowrap;
+}
+.opsdesk-stock-breakdown a {
+    color: #4f46e5;
+}

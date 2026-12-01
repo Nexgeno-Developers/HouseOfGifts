@@ -240,6 +240,8 @@
     var opsdeskCanCreateOrder = <?php echo opsdesk_can_create_orders() ? 'true' : 'false'; ?>;
     var opsdeskBypassStockCheck = <?php echo opsdesk_bypass_stock_check() ? 'true' : 'false'; ?>;
     var opsdeskOrderLang = {
+        inStockLower: '<?php echo _l('opsdesk_in_stock_lower'); ?>',
+        reservedLower: '<?php echo _l('opsdesk_reserved_lower'); ?>',
         sufficient: '<?php echo _l('opsdesk_sufficient'); ?>',
         insufficient: '<?php echo _l('opsdesk_insufficient'); ?>',
         allSufficient: '<?php echo _l('opsdesk_all_components_sufficient'); ?>',

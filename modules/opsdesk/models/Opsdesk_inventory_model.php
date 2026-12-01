@@ -116,6 +116,95 @@ class Opsdesk_inventory_model extends App_Model
     }
 
     /**
+     * How the available figure for a SKU is made up:
+     * stock per warehouse, minus quantity reserved by open OpsDesk orders.
+     *
+     * @param string   $sku
+     * @param int|null $product_item_id
+     * @return array
+     */
+    public function get_stock_breakdown($sku, $product_item_id = null)
+    {
+        $warehouses = [];
+
+        if (opsdesk_is_warehouse_module_active() && is_numeric($product_item_id)) {
+            $warehouses = opsdesk_get_warehouse_stock_by_location((int) $product_item_id);
+            $in_stock   = opsdesk_get_warehouse_stock_total((int) $product_item_id);
+        } else {
+            $inventory = $this->get_by_sku($sku);
+            if (!$inventory && is_numeric($product_item_id)) {
+                $inventory = $this->get_by_product_item_id((int) $product_item_id);
+            }
+            $in_stock = $inventory ? (float) $inventory->quantity_available : 0.0;
+        }
+
+        return [
+            'in_stock'        => (float) $in_stock,
+            'warehouses'      => $warehouses,
+            'reserved'        => $this->get_reserved_quantity($sku, $product_item_id),
+            'reserved_orders' => $this->get_reserving_orders($sku),
+            'available'       => $this->get_available_for_combo_item($sku, $product_item_id),
+        ];
+    }
+
+    /**
+     * Open orders currently holding a reservation on a SKU.
+     *
+     * @param string $sku
+     * @return array<int, array{order_id:int, status:string, quantity:float}>
+     */
+    public function get_reserving_orders($sku)
+    {
+        $sku      = trim((string) $sku);
+        $statuses = opsdesk_get_reserving_statuses();
+
+        if ($sku === '' || empty($statuses)) {
+            return [];
+        }
+
+        $this->db->select('o.id as order_id, o.status, SUM(oi.quantity_reserved) as quantity', false);
+        $this->db->from(db_prefix() . 'opsdesk_order_items oi');
+        $this->db->join(db_prefix() . 'opsdesk_orders o', 'o.id = oi.order_id');
+        $this->db->where('oi.sku', $sku);
+        $this->db->where('oi.quantity_reserved >', 0);
+        $this->db->where_in('o.status', $statuses);
+        $this->db->group_by('o.id, o.status');
+        $this->db->order_by('o.id', 'ASC');
+
+        $orders = [];
+        foreach ($this->db->get()->result_array() as $row) {
+            $orders[] = [
+                'order_id' => (int) $row['order_id'],
+                'status'   => $row['status'],
+                'quantity' => (float) $row['quantity'],
+            ];
+        }
+
+        return $orders;
+    }
+
+    /**
+     * Reserved quantity per SKU and per product id, for bulk lookups (dropdowns).
+     *
+     * @return array{by_sku: array<string,float>, by_product: array<int,float>}
+     */
+    public function get_reserved_map()
+    {
+        $this->db->select('sku, product_item_id, quantity_reserved');
+        $this->db->where('quantity_reserved >', 0);
+
+        $map = ['by_sku' => [], 'by_product' => []];
+        foreach ($this->db->get(db_prefix() . 'opsdesk_inventory')->result_array() as $row) {
+            $map['by_sku'][$row['sku']] = (float) $row['quantity_reserved'];
+            if (!empty($row['product_item_id'])) {
+                $map['by_product'][(int) $row['product_item_id']] = (float) $row['quantity_reserved'];
+            }
+        }
+
+        return $map;
+    }
+
+    /**
      * Reserved quantity tracked in OpsDesk (orders not yet fulfilled).
      *
      * @param string   $sku

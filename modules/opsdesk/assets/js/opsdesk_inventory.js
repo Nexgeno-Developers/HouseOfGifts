@@ -53,6 +53,33 @@ function getCsrfPostData() {
     });
   }
 
+  // Small lines under an Available Stock figure explaining it:
+  // per-warehouse stock, minus quantity reserved by open orders.
+  function stockBreakdownHtml(b) {
+    if (!b) return "";
+    var lines = [];
+
+    if (b.warehouses && b.warehouses.length) {
+      lines.push($.map(b.warehouses, function (w) {
+        return escapeHtml(w.name) + " " + formatNumber(w.quantity);
+      }).join(" · "));
+    } else if (parseFloat(b.reserved) > 0) {
+      lines.push(formatNumber(b.in_stock) + " " + (opsdeskOrderLang.inStockLower || "in stock"));
+    }
+
+    if (parseFloat(b.reserved) > 0) {
+      var orders = $.map(b.reserved_orders || [], function (o) {
+        var url = (typeof admin_url !== "undefined" ? admin_url : "") + "opsdesk/order/" + o.order_id;
+        return '<a href="' + url + '" target="_blank" title="' + escapeHtml(o.status) + ": " + formatNumber(o.quantity) + '">#' + o.order_id + "</a>";
+      });
+      lines.push("&minus; " + formatNumber(b.reserved) + " " + (opsdeskOrderLang.reservedLower || "reserved") +
+        (orders.length ? " (" + orders.join(", ") + ")" : ""));
+    }
+
+    if (!lines.length) return "";
+    return '<div class="opsdesk-stock-breakdown">' + lines.join("<br>") + "</div>";
+  }
+
   function notify(type, msg) {
     if (typeof alert_float === "function") {
       alert_float(type, msg);
@@ -519,7 +546,7 @@ function getCsrfPostData() {
             ">" +
             availIcon +
             formatNumber(row.available_stock) +
-            "</span></td>";
+            "</span>" + stockBreakdownHtml(row.stock_breakdown) + "</td>";
           html +=
             '<td class="text-center"><span class="opsdesk-status-badge ' +
             statusClass +
@@ -673,7 +700,7 @@ function getCsrfPostData() {
           ">" +
           availIcon +
           formatNumber(row.available_stock) +
-          "</span></td>";
+          "</span>" + stockBreakdownHtml(row.stock_breakdown) + "</td>";
         html +=
           '<td class="text-center"><span class="opsdesk-status-badge ' +
           statusClass +
@@ -767,7 +794,7 @@ function getCsrfPostData() {
           availClass +
           ">" +
           formatNumber(row.available_stock) +
-          "</span></td>";
+          "</span>" + stockBreakdownHtml(row.stock_breakdown) + "</td>";
         html +=
           '<td class="text-center"><span class="opsdesk-status-badge ' +
           statusClass +
@@ -807,6 +834,7 @@ function getCsrfPostData() {
           sku: sku,
           product_name: row.product_name,
           available_stock: parseFloat(row.available_stock) || 0,
+          stock_breakdown: row.stock_breakdown || null,
           total_needed: parseFloat(skuTotals[sku]) || 0,
           sources: [],
           is_sufficient:
@@ -903,7 +931,7 @@ function getCsrfPostData() {
         formatNumber(item.total_needed) +
         "</td>";
       html +=
-        '<td class="text-right">' + formatNumber(item.available_stock) + "</td>";
+        '<td class="text-right">' + formatNumber(item.available_stock) + stockBreakdownHtml(item.stock_breakdown) + "</td>";
       html += '<td class="text-right">' + balanceHtml + "</td>";
       html +=
         '<td class="text-center"><span class="opsdesk-status-badge ' +

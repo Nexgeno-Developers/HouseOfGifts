@@ -413,11 +413,13 @@ class Opsdesk_orders_model extends App_Model
         //    as the product dropdown (see Opsdesk_inventory_model).
         $sku_product_ids = $this->product_ids_by_sku($order_items);
         $sku_available   = [];
+        $sku_breakdown   = [];
         foreach (array_keys($sku_totals) as $sku) {
-            $sku_available[$sku] = (float) $this->opsdesk_inventory_model->get_available_for_combo_item(
+            $sku_breakdown[$sku] = $this->opsdesk_inventory_model->get_stock_breakdown(
                 $sku,
                 $sku_product_ids[$sku] ?? null
             );
+            $sku_available[$sku] = (float) $sku_breakdown[$sku]['available'];
         }
 
         // 3. Build component stock evaluation
@@ -450,6 +452,7 @@ class Opsdesk_orders_model extends App_Model
                 'required_quantity'  => $req,
                 'total_sku_needed'   => $total_needed,
                 'available_stock'    => $available,
+                'stock_breakdown'    => $sku_breakdown[$sku] ?? null,
                 'is_sufficient'      => $sufficient,
                 'is_substitution'    => !empty($item['is_substitution']),
                 'source_type'        => $item['source_type'] ?? 'combo',

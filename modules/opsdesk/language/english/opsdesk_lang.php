@@ -297,3 +297,11 @@ $lang['opsdesk_view_high_res']                 = 'Open in New Tab';
 $lang['opsdesk_reserved']                      = 'Reserved';
 $lang['opsdesk_please_select_combo']           = 'Please select a combo before adding.';
 $lang['opsdesk_please_select_product']         = 'Please select a product before adding.';
+
+// Stock breakdown (warehouse stock minus open-order reservations)
+$lang['opsdesk_available']                     = 'Available';
+$lang['opsdesk_in_stock_lower']                = 'in stock';
+$lang['opsdesk_reserved_lower']                = 'reserved';
+$lang['opsdesk_in_warehouses']                 = 'In warehouses';
+$lang['opsdesk_reserved_by_orders']            = 'Reserved by open orders';
+$lang['opsdesk_order_short']                   = 'Order';

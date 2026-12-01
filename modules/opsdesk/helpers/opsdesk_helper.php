@@ -94,7 +94,15 @@ function opsdesk_get_product_subtext($item)
     }
 
     if (isset($item['warehouse_stock']) && $item['warehouse_stock'] !== null) {
-        $parts[] = _l('opsdesk_stock') . ': ' . app_format_number($item['warehouse_stock']);
+        $reserved = (float) ($item['reserved_stock'] ?? 0);
+        if ($reserved > 0) {
+            // Same figure the stock check uses: warehouse stock minus open-order reservations
+            $parts[] = _l('opsdesk_available') . ': ' . app_format_number(max(0, $item['warehouse_stock'] - $reserved))
+                . ' (' . app_format_number($item['warehouse_stock']) . ' ' . _l('opsdesk_in_stock_lower')
+                . ', ' . app_format_number($reserved) . ' ' . _l('opsdesk_reserved_lower') . ')';
+        } else {
+            $parts[] = _l('opsdesk_stock') . ': ' . app_format_number($item['warehouse_stock']);
+        }
     }
 
     return implode(' · ', $parts);
@@ -160,10 +168,14 @@ function opsdesk_get_products_for_dropdown($options = [])
 
     if (opsdesk_is_warehouse_module_active() && $CI->db->table_exists(db_prefix() . 'inventory_manage')) {
         $stock_map = opsdesk_get_warehouse_stock_map();
+        $CI->load->model('opsdesk/opsdesk_inventory_model');
+        $reserved_map = $CI->opsdesk_inventory_model->get_reserved_map();
         foreach ($products as &$product) {
             $id = (int) $product['itemid'];
             $product['warehouse_stock'] = $stock_map[$id] ?? 0.0;
             $product['sku']             = opsdesk_resolve_product_sku($product);
+            // Mirrors get_reserved_quantity(): SKU row first, then product id
+            $product['reserved_stock']  = $reserved_map['by_sku'][$product['sku']] ?? ($reserved_map['by_product'][$id] ?? 0.0);
             $product['label']           = opsdesk_get_product_label($product);
             $product['subtext']         = opsdesk_get_product_subtext($product);
         }
@@ -272,6 +284,73 @@ function opsdesk_get_warehouse_stock_total($commodity_id)
     $row = $CI->db->get()->row_array();
 
     return $row && isset($row['total_stock']) ? (float) $row['total_stock'] : 0.0;
+}
+
+/**
+ * Warehouse stock for one commodity, per warehouse.
+ *
+ * @param int $commodity_id
+ * @return array<int, array{warehouse_id:int, name:string, quantity:float}>
+ */
+function opsdesk_get_warehouse_stock_by_location($commodity_id)
+{
+    if (!is_numeric($commodity_id)) {
+        return [];
+    }
+
+    $CI = &get_instance();
+
+    if (!$CI->db->table_exists(db_prefix() . 'inventory_manage')) {
+        return [];
+    }
+
+    $has_names = $CI->db->table_exists(db_prefix() . 'warehouse');
+
+    $CI->db->select(
+        'im.warehouse_id, SUM(CAST(im.inventory_number AS DECIMAL(15,4))) as quantity' .
+        ($has_names ? ', w.warehouse_name' : ''),
+        false
+    );
+    $CI->db->from(db_prefix() . 'inventory_manage im');
+    if ($has_names) {
+        $CI->db->join(db_prefix() . 'warehouse w', 'w.warehouse_id = im.warehouse_id', 'left');
+    }
+    $CI->db->where('im.commodity_id', (int) $commodity_id);
+    $CI->db->group_by('im.warehouse_id');
+    $CI->db->order_by('im.warehouse_id', 'ASC');
+
+    $locations = [];
+    foreach ($CI->db->get()->result_array() as $row) {
+        $qty = (float) $row['quantity'];
+        if ($qty == 0.0) {
+            continue;
+        }
+        $locations[] = [
+            'warehouse_id' => (int) $row['warehouse_id'],
+            'name'         => !empty($row['warehouse_name']) ? $row['warehouse_name'] : ('#' . (int) $row['warehouse_id']),
+            'quantity'     => $qty,
+        ];
+    }
+
+    return $locations;
+}
+
+/**
+ * Order statuses that still hold a stock reservation: everything before
+ * "shipped" (where reservations are released and stock deducted), except cancelled.
+ *
+ * @return string[]
+ */
+function opsdesk_get_reserving_statuses()
+{
+    $keys = opsdesk_get_order_status_option_keys(false);
+    $idx  = array_search('shipped', $keys, true);
+
+    if ($idx === false) {
+        return ['pending', 'in_progress', 'packed'];
+    }
+
+    return array_values(array_diff(array_slice($keys, 0, $idx), ['cancelled']));
 }
 
 /**
